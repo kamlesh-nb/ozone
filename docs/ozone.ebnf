@@ -1,0 +1,144 @@
+(* The grammar of Kyte. It belongs to kyte-specification.md, and tools/check-grammar.py reads every sample there with it.
+
+   a b      a, then b                  "fn"     this word or sign
+   a | b    a, or if it does not fit, b     /../     a regular expression, for one token
+   [ a ]    a or nothing               ~/../    the same, but blanks before it belong to it
+   { a }    a, any number of times
+
+   The first alternative that fits counts. Blanks, line breaks and comments can stand between all tokens. *)
+
+(* ---- Files ---- *)
+
+file            = { top_item } ;
+top_item        = import | os_block | arch_block | { attribute } [ "pub" ] declaration ;
+declaration     = function | extern | struct | union | enum | exception | trait | component | constant ;
+
+import          = [ "pub" ] "import" ( names "from" path | "*" "as" NAME "from" path | path ) ";" ;
+names           = "{" import_name { "," import_name } [ "," ] "}" ;
+import_name     = NAME [ "as" NAME ] ;
+path            = NAME { "." NAME } ;
+
+attribute       = "@" NAME [ "(" [ expression { "," expression } ] ")" ] ;
+
+os_block        = "@os" targets "{" { top_item } "}" ;
+arch_block      = "@arch" targets "{" { top_item } "}" ;
+targets         = "(" [ "not" ] NAME { "," NAME } ")" ;
+
+constant        = "const" NAME [ ":" type ] "=" expression ";" ;
+
+(* ---- Functions ---- *)
+
+function        = signature block ;
+signature       = [ "async" ] "fn" WORD [ type_parameters ] "(" [ parameters ] ")" [ ":" type ] [ where ] ;
+parameters      = parameter { "," parameter } [ "," ] ;
+parameter       = NAME ":" type [ "=" expression ] ;
+type_parameters = "<" NAME { "," NAME } ">" ;
+where           = "where" bound { "," bound } ;
+bound           = NAME ":" named_type { "+" named_type } ;
+extern          = "extern" "(" STRING ")" "fn" NAME "(" [ parameter { "," parameter } [ "," [ "..." ] ] ] ")" [ ":" type ] ";" ;
+
+(* ---- Types that a program declares ---- *)
+
+struct          = "struct" NAME [ type_parameters ] [ implements ] [ where ] "{" { member } "}" ;
+implements      = "impl" named_type { "," named_type } ;
+member          = constructor | destructor | method | field ;
+field           = { attribute } ( "readonly" place | place ) ;
+place           = NAME ":" type [ "=" expression ] [ "," ] ;
+constructor     = "init" "(" [ parameters ] ")" [ ":" type ] block ;
+destructor      = "deinit" "(" ")" block ;
+method          = { attribute } [ "pub" ] function ;
+
+union           = "union" NAME "{" { { attribute } place } "}" ;
+
+enum            = "enum" NAME [ type_parameters ] [ implements ] "{" cases { method } "}" ;
+exception       = "exception" NAME implements "{" cases { method } "}" ;
+cases           = case { "," case } [ "," ] ;
+case            = { attribute } NAME [ "(" parameters ")" | "=" ( [ "-" ] NUMBER | literal ) ] ;
+
+trait           = "trait" NAME [ type_parameters ] "{" { signature ( ";" | block ) } "}" ;
+
+component       = "component" NAME "(" [ properties ] ")" block ;
+properties      = "..." NAME | parameter { "," parameter } [ "," "..." NAME ] [ "," ] ;
+
+(* ---- Types ---- *)
+
+type            = "?" type | plain_type [ "!" type ] ;
+plain_type      = ( function_type | "(" type ")" | "*" named_type | named_type ) { "[" ( NUMBER | NAME ) "]" } ;
+named_type      = NAME { "." NAME } [ "<" type { "," type } ">" ] ;
+function_type   = [ "async" ] "(" [ type { "," type } ] ")" "->" type ;
+
+(* ---- Statements ---- *)
+
+block           = "{" { statement } "}" ;
+statement       = block | variable ";" | if | while | for | switch | try_block | defer ";" | delete ";"
+                | leave ";" | os_statement | arch_statement | assignment ";" | expression ";" | markup ;
+variable        = ( "let" | "const" ) NAME [ ":" type ] "=" expression ;
+if              = "if" "(" expression ")" statement [ "else" statement ] ;
+while           = "while" "(" ( "let" NAME "=" expression | expression ) ")" statement ;
+for             = "for" "(" ( each | counter ) ")" statement ;
+each            = ( "(" NAME "," NAME ")" | NAME ) "in" expression [ ( "..=" | ".." ) expression ] ;
+counter         = [ variable | assignment ] ";" [ expression ] ";" [ assignment | expression ] ;
+switch          = "switch" "(" expression ")" "{" { choice } [ "default" ":" block ] "}" ;
+choice          = "case" expression { "," expression } [ "if" expression ] ":" block ;
+try_block       = "try" block "catch" "(" NAME ")" block ;
+defer           = ( "defer" | "errdefer" ) ( delete | assignment | expression ) ;
+delete          = "delete" expression ;
+leave           = "return" [ expression ] | "break" | "continue" ;
+assignment      = suffixed ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) expression ;
+
+os_statement    = "@os" targets block ;
+arch_statement  = "@arch" targets block ;
+
+(* ---- Expressions, from the loosest to the tightest ---- *)
+
+expression      = choice_value [ "catch" ( "(" NAME ")" otherwise | otherwise ) ] ;
+otherwise       = leave | expression ;
+choice_value    = bits "??" ( leave | bits ) { "??" ( leave | bits ) } | or ;
+or              = and { "||" and } ;
+and             = bits { "&&" bits } ;
+bits            = bits_xor { "|" bits_xor } ;
+bits_xor        = bits_and { "^" bits_and } ;
+bits_and        = equal { "&" equal } ;
+equal           = compare { ( "==" | "!=" ) compare } ;
+compare         = shift { ( "<=" | ">=" | "<" | ">" ) shift } ;
+shift           = sum { ( "<<" | ">>" ) sum } ;
+sum             = product { ( "+" | "-" ) product } ;
+product         = unary { ( "*" | "/" | "%" ) unary } ;
+unary           = ( "try" | "await" | "spawn" | "-" | "!" | "~" ) unary | suffixed ;
+
+suffixed        = primary { suffix } ;
+suffix          = arguments | "[" expression "]" | "." WORD | "?." WORD | "as" type
+                | "<" type { "," type } ">" ( arguments | fields | "." WORD ) ;
+arguments       = "(" [ expression { "," expression } [ "," ] ] ")" ;
+fields          = "{" [ field_value { "," field_value } [ "," ] ] "}" ;
+field_value     = NAME ":" expression ;
+
+primary         = closure | if_value | "new" named_type ( arguments | fields ) | "(" expression ")" | array
+                | literal | [ "sql" ] TEMPLATE | named_type fields | "@" NAME arguments | NAME | markup ;
+closure         = [ "async" ] "(" [ closure_name { "," closure_name } ] ")" "=>" ( block | expression ) ;
+closure_name    = NAME [ ":" type ] ;
+if_value        = "if" "(" expression ")" expression "else" expression ;
+array           = "[" [ expression ( ";" expression | { "," expression } [ "," ] ) ] "]" ;
+literal         = NUMBER | CHARACTER | STRING | "true" | "false" | "undefined" ;
+
+(* ---- KYX, only in files that end with .kx ---- *)
+
+markup          = "<>" { child } "</" ">" | "<" TAG { property } ( "/>" | ">" { child } "</" TAG ">" ) ;
+property        = PROPERTY [ "=" ( STRING | "{" expression "}" ) ] | "{" expression "}" ;
+child           = TEXT | markup | "{" ( if | for | while | switch | expression ) "}" ;
+
+(* ---- Tokens ---- *)
+
+NAME            = /[A-Za-z_][A-Za-z0-9_]*/ ;
+WORD            = /[A-Za-z_][A-Za-z0-9_]*/ ;        (* also the words below: map.delete(key) *)
+NUMBER          = /0x[0-9a-fA-F_]+|0b[01_]+|[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?m?/ ;
+STRING          = /"([^"\\\n]|\\.)*"/ ;
+CHARACTER       = /'([^'\\\n]|\\.)'/ ;
+TEMPLATE        = "`" { ~/([^`\\$]|\\.|\$(?!\{))+/ | ~/\$\{/ expression "}" } ~/`/ ;
+TAG             = /[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z][A-Za-z0-9]*)*/ ;
+PROPERTY        = /[A-Za-z_][A-Za-z0-9_:.-]*/ ;
+TEXT            = ~/[^<{}]+/ ;
+
+(* These words cannot be names:
+   as async await break case catch const continue default defer delete else enum errdefer extern false fn for if impl
+   import in let new pub return spawn struct switch trait true try undefined where while *)
